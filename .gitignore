@@ -52,3 +52,5 @@ build*/
 
 # clangd cache
 .cache
+
+.crkw/
