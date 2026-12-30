@@ -20,6 +20,7 @@
 #include <memory>
 #include <random>
 #include <cassert>
+#include <system_error>
 
 #ifndef _WIN32
 #include <dlfcn.h>
@@ -188,7 +189,19 @@ bool atomic_write(const std::string &filename, const std::string &data) {
   ostr.write(data.data(), data.size());
   ostr.close();
 
-  fs::rename(tmp_path, p);
+  // Renaming can legitimately fail; in particular, Windows does not allow
+  // replacing a file that another process currently has open or has loaded as
+  // a DLL. This must not throw, because callers rely on the return value and
+  // may invoke this function from destructors.
+  std::error_code error;
+  if(!ostr.fail())
+    fs::rename(tmp_path, p, error);
+
+  if(ostr.fail() || error) {
+    std::error_code remove_error;
+    fs::remove(tmp_path, remove_error);
+    return false;
+  }
 
   return true;
 }

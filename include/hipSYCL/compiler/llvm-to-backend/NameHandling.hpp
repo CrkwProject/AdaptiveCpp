@@ -11,12 +11,13 @@
 #ifndef HIPSYCL_NAME_HANDLING_HPP
 #define HIPSYCL_NAME_HANDLING_HPP
 
+#include <cctype>
 #include <string>
 
 namespace hipsycl::compiler {
 
 inline bool isValidCharInSymbolName(char C) {
-  return std::isalnum(C) || C == '_' || C == '$' || C == '.';
+  return std::isalnum(static_cast<unsigned char>(C)) || C == '_' || C == '$' || C == '.';
 }
 
 inline void replaceInvalidMSABICharsInSymbolName(std::string &Name) {

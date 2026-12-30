@@ -79,6 +79,10 @@ add_executable(device_compilation_tests device_compilation_tests.cpp)
 target_include_directories(device_compilation_tests PRIVATE ${Boost_INCLUDE_DIRS} ${OpenMP_CXX_INCLUDE_DIRS})
 add_sycl_to_target(TARGET device_compilation_tests)
 
+add_executable(multi_instance_tests multi_instance_tests.cpp)
+target_include_directories(multi_instance_tests PRIVATE ${OpenMP_CXX_INCLUDE_DIRS})
+add_sycl_to_target(TARGET multi_instance_tests)
+
 add_executable(sycl_tests
   sycl/smoke/task_graph.cpp
   sycl/accessor.cpp

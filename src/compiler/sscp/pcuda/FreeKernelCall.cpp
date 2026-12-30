@@ -14,6 +14,7 @@
 #include "hipSYCL/compiler/sscp/pcuda/FreeKernelCall.hpp"
 #include "hipSYCL/compiler/sscp/KernelOutliningPass.hpp"
 #include "hipSYCL/compiler/cbs/IRUtils.hpp"
+#include "hipSYCL/compiler/llvm-to-backend/NameHandling.hpp"
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/GlobalValue.h>
@@ -68,6 +69,11 @@ llvm::GlobalVariable* getHcfObjectIdGV(llvm::Module* M) {
 llvm::GlobalVariable* generateKernelName(llvm::Function* F) {
   std::string Name = F->getName().str();
   std::string GVName = "__acpp_free_kernel_name_" + Name;
+#ifdef _MSC_VER
+  // TargetSeparationPass replaces these characters in the device module, so the
+  // name used by the runtime to look up the kernel needs to match.
+  replaceInvalidMSABICharsInSymbolName(Name);
+#endif
 
   if (auto *GV = F->getParent()->getGlobalVariable(GVName)) {
     return GV;

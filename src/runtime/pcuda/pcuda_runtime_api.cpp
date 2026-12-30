@@ -148,6 +148,11 @@ ACPP_PCUDA_API pcudaError_t __pcudaKernelCall(const char *kernel_name,
   std::string_view kernel_name_view = std::string_view{kernel_name};
   const rt::hcf_kernel_info *kinfo = extract_kernel_info(
       hcf_object, kernel_name_view, kernel_specific_storage);
+  if(!kinfo) {
+    register_pcuda_error(__acpp_here(), pcudaErrorLaunchFailure,
+                     "pcudaKernelCall: Kernel is not known to the runtime");
+    return pcudaErrorLaunchFailure;
+  }
   std::size_t num_args = kinfo->get_host_side_parameter_sizes().size();
   // empty config is fine; we don't expect user interaction
   rt::kernel_configuration config;

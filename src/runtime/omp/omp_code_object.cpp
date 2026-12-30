@@ -74,20 +74,7 @@ std::string make_unique_temp_cache_file_path(kernel_configuration::id_type id) {
          std::to_string(random) + "." + ACPP_SHARED_LIBRARY_EXTENSION;
 }
 
-result make_shared_library_from_blob(void *&module, const std::string &blob,
-                                     const std::string &cache_file) {
-  // Write binary image to temporary file
-  if (!common::filesystem::atomic_write(cache_file, blob)) {
-    HIPSYCL_DEBUG_ERROR << "Could not store JIT kernel library in temporary "
-                           "kernel cache in file "
-                        << cache_file << std::endl;
-    return make_error(
-        __acpp_here(),
-        error_info{"omp_sscp_executable_object: could not store JIT kernel "
-                   "library in temporary kernel cache"});
-  }
-
-  // now load the same so file
+result load_shared_library(void *&module, const std::string &cache_file) {
   HIPSYCL_DEBUG_INFO << "Load module: " << cache_file << "\n";
   std::string message;
   module = common::load_library(cache_file, message);
@@ -183,7 +170,31 @@ result omp_sscp_executable_object::build(
   if (_module != nullptr)
     return make_success();
 
-  if (auto result = make_shared_library_from_blob(_module, source, _kernel_cache_path);
+  if (!common::filesystem::atomic_write(_kernel_cache_path, source)) {
+    // On Windows, the library cannot be replaced while another process (or
+    // another code object in this process) has it loaded. Fall back to a
+    // private copy instead of reusing the existing file, since we cannot know
+    // whether its content matches.
+    HIPSYCL_DEBUG_INFO << "omp_sscp_executable_object: Could not write "
+                       << _kernel_cache_path
+                       << ", falling back to a unique temporary file"
+                       << std::endl;
+    _kernel_cache_path = make_unique_temp_cache_file_path(_id);
+    _remove_kernel_cache_file_in_dtor = true;
+
+    if (!common::filesystem::atomic_write(_kernel_cache_path, source)) {
+      _remove_kernel_cache_file_in_dtor = false;
+      HIPSYCL_DEBUG_ERROR << "Could not store JIT kernel library in temporary "
+                             "kernel cache in file "
+                          << _kernel_cache_path << std::endl;
+      return make_error(
+          __acpp_here(),
+          error_info{"omp_sscp_executable_object: could not store JIT kernel "
+                     "library in temporary kernel cache"});
+    }
+  }
+
+  if (auto result = load_shared_library(_module, _kernel_cache_path);
       !result.is_success())
     return result;
 

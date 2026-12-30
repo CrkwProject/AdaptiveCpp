@@ -159,6 +159,24 @@ jobs:
         cd $env:GITHUB_WORKSPACE/build/tests-sscp
         $env:ACPP_DEBUG_LEVEL=3
         .\sycl_tests.exe
+    - name: run multi-instance tests
+      run: |
+        cd $env:GITHUB_WORKSPACE/build/tests-sscp
+        # Both with an empty and an already populated JIT cache
+        .\multi_instance_tests.exe
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        .\multi_instance_tests.exe
+    - name: build and run PCUDA kernel launch tests
+      run: |
+        cd $env:GITHUB_WORKSPACE/build/tests-sscp
+        foreach ($test in @("chevron_launch", "kernel_launch")) {
+          python $env:GITHUB_WORKSPACE/install/bin/acpp "$env:GITHUB_WORKSPACE/AdaptiveCpp/tests/compiler/pcuda/$test.cpp" -o "$test.exe" --acpp-targets=generic --acpp-pcuda --acpp-pcuda-chevron-launch -O3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $output = & ".\$test.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          echo $output
+          if ($output -contains "0" -or -not ($output -contains "1")) { exit 1 }
+        }
     - uses: actions/upload-artifact@v7
       if: github.event_name == 'push'
       with:

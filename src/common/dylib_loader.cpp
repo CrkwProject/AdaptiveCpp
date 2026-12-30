@@ -38,12 +38,14 @@ static std::string format_win32_error(DWORD errorMessageID) {
       NULL, errorMessageID, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
       (LPSTR)&messageBuffer, 0, NULL);
 
-  // Copy the error message into a std::string.
+  // FormatMessage can fail, e.g. if there is no text for this error code
+  if (size == 0 || !messageBuffer)
+    return std::string();
+
+  // Copy the error message into a std::string, without the trailing newline.
   std::string message(messageBuffer, size);
-  if (message[message.size() - 1] == '\n')
-    message[message.size() - 1] = '\0';
-  if (message[message.size() - 2] == '\r')
-    message[message.size() - 2] = '\0';
+  while (!message.empty() && (message.back() == '\n' || message.back() == '\r'))
+    message.pop_back();
 
   // Free the Win32's string's buffer.
   LocalFree(messageBuffer);
