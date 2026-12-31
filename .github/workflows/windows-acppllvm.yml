@@ -196,6 +196,8 @@ jobs:
       if: ${{ !cancelled() && steps.build-sscp.outcome == 'success' }}
       run: |
         python -m pip install lit
+        # Prefer the sanitizer runtime of our clang over the one from Visual Studio
+        $env:PATH = "$(clang -print-runtime-dir);$env:PATH"
         cd $env:GITHUB_WORKSPACE/build/tests-sscp
         lit -v compiler/cbs compiler/sscp compiler/reflection compiler/pcuda compiler/stdpar
     - name: run from paths with non-ASCII characters
