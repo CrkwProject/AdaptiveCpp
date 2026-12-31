@@ -1,0 +1,53 @@
+name: NVIDIA test package (Linux)
+
+on: [push]
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    container: nvidia/cuda:12.4.1-devel-ubuntu22.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@v7
+    - name: install dependencies
+      run: bash .github/nvidia/setup.sh
+    - name: build AdaptiveCpp
+      run: |
+        cmake -GNinja -S . -B /tmp/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=/usr/bin/clang++-20 -DCLANG_EXECUTABLE_PATH=/usr/bin/clang++-20 -DLLVM_DIR=/usr/lib/llvm-20/cmake -DWITH_CUDA_BACKEND=ON -DCUDA_TOOLKIT_ROOT_DIR=/usr/local/cuda -DCMAKE_INSTALL_PREFIX=/opt/acpp/install
+        ninja -C /tmp/build install
+    - name: build tests
+      run: |
+        cmake -GNinja -S tests -B /tmp/tests -DACPP_TARGETS=generic -DAdaptiveCpp_DIR=/opt/acpp/install/lib/cmake/AdaptiveCpp -DWITH_PSTL_TESTS=ON -DWITH_PCUDA_TESTS=ON
+        ninja -C /tmp/tests
+        mkdir -p /opt/acpp/tests
+        cp /tmp/tests/{sycl_tests,rt_tests,pcuda_tests,pstl_tests,multi_instance_tests,device_compilation_tests} /opt/acpp/tests/
+        cp .github/nvidia/*.sh /opt/acpp/
+        tar -C /opt -I 'zstd -T0' -cf acpp-nvidia.tar.zst acpp
+        ls -lh acpp-nvidia.tar.zst
+    - uses: actions/upload-artifact@v7
+      with:
+        name: acpp-nvidia
+        path: acpp-nvidia.tar.zst
+        compression-level: 0
+        retention-days: 3
+  check:
+    # Make sure that the package works on a clean machine before using a GPU
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    container: nvidia/cuda:12.4.1-devel-ubuntu22.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@v7
+    - run: bash .github/nvidia/setup.sh
+    - uses: actions/download-artifact@v8
+      with:
+        name: acpp-nvidia
+    - run: |
+        tar -C /opt -I zstd -xf acpp-nvidia.tar.zst
+        bash /opt/acpp/run.sh omp /tmp/out rt_tests pcuda_tests multi_instance_tests
