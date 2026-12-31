@@ -14,6 +14,7 @@
 
 
 
+#include <cstdlib>
 #include <llvm/ADT/StringRef.h>
 #include <llvm/Demangle/Demangle.h>
 #include <llvm/ADT/DenseMap.h>
@@ -261,7 +262,7 @@ llvm::PreservedAnalyses MallocToUSMPass::run(llvm::Module &M, llvm::ModuleAnalys
       if(Annotation.compare(AllocIdentifier) == 0) {
         HIPSYCL_DEBUG_INFO
             << "[stdpar] MallocToUSM: Found new memory allocation function definition: "
-            << F->getName() << "\n";
+            << F->getName().str() << "\n";
         ManagedAllocFunctions.insert(F);
         
       }

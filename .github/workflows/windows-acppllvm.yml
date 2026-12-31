@@ -148,7 +148,7 @@ jobs:
       run: |
         md $env:GITHUB_WORKSPACE/build/tests-sscp
         cd $env:GITHUB_WORKSPACE/build/tests-sscp
-        cmake -GNinja -DACPP_TARGETS="generic" -DWITH_PCUDA_TESTS=ON -DWITH_PSTL_TESTS=ON `
+        cmake -GNinja -DACPP_TARGETS="generic" -DWITH_PCUDA_TESTS=ON `
           -DCMAKE_BUILD_TYPE=Release `
           -DAdaptiveCpp_DIR="$env:GITHUB_WORKSPACE/install/lib/cmake/AdaptiveCpp" `
           "$env:GITHUB_WORKSPACE/AdaptiveCpp/tests" `
@@ -192,8 +192,15 @@ jobs:
       run: |
         cd $env:GITHUB_WORKSPACE/build/tests-sscp
         .\pcuda_tests.exe
-    - name: run C++ standard parallelism tests
+    - name: build C++ standard parallelism tests
+      id: build-stdpar
       if: ${{ !cancelled() && steps.build-sscp.outcome == 'success' }}
+      run: |
+        cd $env:GITHUB_WORKSPACE/build/tests-sscp
+        cmake -DWITH_PSTL_TESTS=ON .
+        ninja -j2 pstl_tests
+    - name: run C++ standard parallelism tests
+      if: ${{ !cancelled() && steps.build-stdpar.outcome == 'success' }}
       run: |
         cd $env:GITHUB_WORKSPACE/build/tests-sscp
         .\pstl_tests.exe
@@ -234,7 +241,7 @@ jobs:
         Move-Item "$root\install" $env:GITHUB_WORKSPACE\install
         exit $result
     - uses: actions/upload-artifact@v7
-      if: github.event_name == 'push'
+      if: ${{ !cancelled() && github.event_name == 'push' }}
       with:
         name: AdaptiveCpp-LLVM${{matrix.clang_version}}-Win
         path: install

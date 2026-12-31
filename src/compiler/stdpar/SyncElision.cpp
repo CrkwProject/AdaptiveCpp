@@ -392,7 +392,7 @@ llvm::PreservedAnalyses SyncElisionPass::run(llvm::Module &M, llvm::ModuleAnalys
 
   llvm::SmallPtrSet<llvm::Function*, 16> StdparFunctions;
   forEachStdparFunction(M, [&](llvm::Function *F) {
-    HIPSYCL_DEBUG_INFO << "[stdpar] SyncElision: Found stdpar call: " << F->getName() << "\n";
+    HIPSYCL_DEBUG_INFO << "[stdpar] SyncElision: Found stdpar call: " << F->getName().str() << "\n";
     if (F->hasFnAttribute(llvm::Attribute::NoInline)) {
       F->removeFnAttr(llvm::Attribute::NoInline);
     }
@@ -419,8 +419,8 @@ llvm::PreservedAnalyses SyncElisionPass::run(llvm::Module &M, llvm::ModuleAnalys
             if(auto* CB = llvm::dyn_cast<llvm::CallBase>(CallerU)) {
               HIPSYCL_DEBUG_INFO << "[stdpar] SyncElision: Found stdpar call in potential need of "
                                     "synchronization: Call to "
-                                 << Caller->getName() << " in function "
-                                 << CB->getParent()->getParent()->getName() << "\n";
+                                 << Caller->getName().str() << " in function "
+                                 << CB->getParent()->getParent()->getName().str() << "\n";
               SyncCallsToRemove.insert(I);
               StdparCallPositions.push_back(CB);
             }
@@ -473,7 +473,7 @@ llvm::PreservedAnalyses SyncElisionPass::run(llvm::Module &M, llvm::ModuleAnalys
             NoStackPtrsInStdparAlgorithms,
             [&](llvm::Instruction *InsertSyncBefore) {
               HIPSYCL_DEBUG_INFO << "[stdpar] SyncElision: Inserting synchronization in function "
-                                << InsertSyncBefore->getParent()->getParent()->getName() << "\n";
+                                << InsertSyncBefore->getParent()->getParent()->getName().str() << "\n";
               llvm::SmallVector<llvm::Value*, 1> NoArgs;
               llvm::CallInst::Create(SyncF->getFunctionType(), SyncF, NoArgs,
                                      getFuncletBundle(InsertSyncBefore), "",
