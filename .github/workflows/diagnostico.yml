@@ -47,32 +47,29 @@ jobs:
           -DCMAKE_CXX_FLAGS='-DBOOST_LIB_TOOLSET=\\\"clangw19\\\"'
         ninja pstl_tests
     - name: run
-      timeout-minutes: 15
+      timeout-minutes: 30
       run: |
         cd build
-        .\pstl_tests.exe --log_level=test_suite > pstl_tests.log
-        $result = $LASTEXITCODE
-        Get-Content pstl_tests.log -Tail 40
-        "Exit code: 0x{0:X8}" -f $result
-        exit $result
-    - name: stack trace
-      if: failure()
-      timeout-minutes: 10
-      run: |
-        cd build
-        $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
-        Test-Path $cdb
-        & $cdb -g -G -c ".lastevent; .exr -1; kn 80; ~*kn 40; q" .\pstl_tests.exe > cdb.log
-        Get-Content cdb.log -Tail 300
-    - name: application
-      if: ${{ !cancelled() }}
-      timeout-minutes: 15
-      run: |
-        python install/bin/acpp AdaptiveCpp/tests/compiler/stdpar/memory-interception.cpp -o app.exe --acpp-targets=generic --acpp-stdpar --acpp-stdpar-unconditional-offload -O3
-        if ($LASTEXITCODE -ne 0) { exit 1 }
-        foreach ($i in 1..50) {
-          .\app.exe > app.log
+        md logs
+        $failed = 0
+        foreach ($i in 1..12) {
+          # Even runs reuse the JIT cache of the previous run
+          $cache = [math]::Ceiling($i / 2)
+          $env:ACPP_APPDB_DIR = "$env:GITHUB_WORKSPACE\cache$cache"
+          md -Force $env:ACPP_APPDB_DIR > $null
+          .\pstl_tests.exe --log_level=test_suite > logs\run$i.log 2> logs\run$i.err
           $result = $LASTEXITCODE
-          if ($i -eq 1 -or $result -ne 0) { Get-Content app.log }
-          if ($result -ne 0) { "Run $i, exit code: 0x{0:X8}" -f $result; exit 1 }
+          "Run $i, cache ${cache}: 0x{0:X8}" -f $result
+          if ($result -ne 0) {
+            $failed++
+            Select-String logs\run$i.log -Pattern 'error: in|fatal error|has failed|failure' -Context 3,3
+            Get-Content logs\run$i.log -Tail 5
+            Get-Content logs\run$i.err -Tail 20
+          }
         }
+        exit $failed
+    - uses: actions/upload-artifact@v7
+      if: ${{ !cancelled() }}
+      with:
+        name: pstl-logs
+        path: build/logs
