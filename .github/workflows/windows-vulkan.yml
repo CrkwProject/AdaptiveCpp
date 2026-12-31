@@ -188,7 +188,7 @@ jobs:
         cd $env:GITHUB_WORKSPACE/build/tests-sscp
         $env:ACPP_VISIBILITY_MASK="vk"
         $env:ACPP_DEBUG_LEVEL=3
-        .\sycl_tests.exe -t !group_functions_tests
+        .\sycl_tests.exe
 
     - name: run runtime tests
       run: |
