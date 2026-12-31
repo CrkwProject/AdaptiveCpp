@@ -9,6 +9,7 @@ jobs:
     name: clang ${{ matrix.clang_version }}
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         clang_version: ['19', '20']
         base_compiler: ['19']

@@ -9,6 +9,7 @@ jobs:
     name: Windows AdaptiveCpp LLVM ${{ matrix.clang_version }}, CUDA
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         clang_version: ['19', '20']
         base_compiler: ['19']
@@ -143,6 +144,7 @@ jobs:
         cd $env:GITHUB_WORKSPACE/build/tests-cpu
         .\sycl_tests.exe
     - name: build generic SSCP tests
+      id: build-sscp
       run: |
         md $env:GITHUB_WORKSPACE/build/tests-sscp
         cd $env:GITHUB_WORKSPACE/build/tests-sscp
@@ -161,6 +163,7 @@ jobs:
         $env:ACPP_DEBUG_LEVEL=3
         .\sycl_tests.exe
     - name: run multi-instance tests
+      if: ${{ !cancelled() && steps.build-sscp.outcome == 'success' }}
       run: |
         cd $env:GITHUB_WORKSPACE/build/tests-sscp
         # Both with an empty and an already populated JIT cache
@@ -168,6 +171,7 @@ jobs:
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         .\multi_instance_tests.exe
     - name: build and run PCUDA kernel launch tests
+      if: ${{ !cancelled() && steps.build-sscp.outcome == 'success' }}
       run: |
         cd $env:GITHUB_WORKSPACE/build/tests-sscp
         foreach ($test in @("chevron_launch", "kernel_launch")) {
@@ -179,19 +183,23 @@ jobs:
           if ($output -contains "0" -or -not ($output -contains "1")) { exit 1 }
         }
     - name: run runtime tests
+      if: ${{ !cancelled() && steps.build-sscp.outcome == 'success' }}
       run: |
         cd $env:GITHUB_WORKSPACE/build/tests-sscp
         .\rt_tests.exe
     - name: run PCUDA tests
+      if: ${{ !cancelled() && steps.build-sscp.outcome == 'success' }}
       run: |
         cd $env:GITHUB_WORKSPACE/build/tests-sscp
         .\pcuda_tests.exe
     - name: run compiler tests
+      if: ${{ !cancelled() && steps.build-sscp.outcome == 'success' }}
       run: |
         python -m pip install lit
         cd $env:GITHUB_WORKSPACE/build/tests-sscp
         lit -v compiler/cbs compiler/sscp compiler/reflection compiler/pcuda compiler/stdpar
     - name: run from paths with non-ASCII characters
+      if: ${{ !cancelled() && steps.build-sscp.outcome == 'success' }}
       run: |
         # Characters both inside and outside of the usual Windows code pages
         $root = "$env:GITHUB_WORKSPACE\path ñ 日本"
