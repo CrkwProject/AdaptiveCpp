@@ -197,7 +197,10 @@ jobs:
       run: |
         python -m pip install lit
         # Prefer the sanitizer runtime of our clang over the one from Visual Studio
-        $env:PATH = "$(& $env:GITHUB_WORKSPACE/install/bin/clang.exe -print-runtime-dir);$env:PATH"
+        $asan = Get-ChildItem $env:GITHUB_WORKSPACE/install/lib/clang -Recurse -Filter clang_rt.asan_dynamic-x86_64.dll | Select-Object -First 1
+        if (-not $asan) { throw "ASan runtime not found" }
+        $env:PATH = "$($asan.DirectoryName);$env:PATH"
+        where.exe clang_rt.asan_dynamic-x86_64.dll
         cd $env:GITHUB_WORKSPACE/build/tests-sscp
         lit -v compiler/cbs compiler/sscp compiler/reflection compiler/pcuda compiler/stdpar
     - name: run from paths with non-ASCII characters
