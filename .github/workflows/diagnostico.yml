@@ -11,7 +11,7 @@ permissions:
 jobs:
   stdpar:
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
     - uses: actions/checkout@v7
       with:
@@ -47,27 +47,42 @@ jobs:
           -DCMAKE_CXX_FLAGS='-DBOOST_LIB_TOOLSET=\\\"clangw19\\\"'
         ninja pstl_tests
     - name: run
-      timeout-minutes: 30
+      timeout-minutes: 60
       run: |
         cd build
         md logs
-        $failed = 0
-        foreach ($i in 1..12) {
-          # Even runs reuse the JIT cache of the previous run
-          $cache = [math]::Ceiling($i / 2)
-          $env:ACPP_APPDB_DIR = "$env:GITHUB_WORKSPACE\cache$cache"
+        $configs = @(
+          @{ name = 'default';    runs = 100; filter = '*' },
+          @{ name = 'isolated';   runs = 200; filter = 'pstl_remove_if' },
+          @{ name = 'adaptivity'; runs = 100; filter = '*'; variable = 'ACPP_ADAPTIVITY_LEVEL'; value = '0' },
+          @{ name = 'threads';    runs = 100; filter = '*'; variable = 'OMP_NUM_THREADS'; value = '1' }
+        )
+        $total = 0
+        foreach ($config in $configs) {
+          $name = $config.name
+          $env:ACPP_APPDB_DIR = "$env:GITHUB_WORKSPACE\cache-$name"
           md -Force $env:ACPP_APPDB_DIR > $null
-          .\pstl_tests.exe --log_level=test_suite > logs\run$i.log 2> logs\run$i.err
-          $result = $LASTEXITCODE
-          "Run $i, cache ${cache}: 0x{0:X8}" -f $result
-          if ($result -ne 0) {
-            $failed++
-            Select-String logs\run$i.log -Pattern 'error: in|fatal error|has failed|failure' -Context 3,3
-            Get-Content logs\run$i.log -Tail 5
-            Get-Content logs\run$i.err -Tail 20
+          if ($config.variable) { Set-Item "env:$($config.variable)" $config.value }
+          $failed = 0
+          # The first run fills the JIT cache
+          foreach ($i in 0..$config.runs) {
+            .\pstl_tests.exe "--run_test=$($config.filter)" --log_level=test_suite > logs\run.log 2> logs\run.err
+            $result = $LASTEXITCODE
+            if ($result -ne 0) {
+              $failed++
+              "$name, run ${i}: 0x{0:X8}" -f $result
+              Select-String logs\run.log -Pattern 'error: in|fatal error|has failed' | Select-Object -First 5 | ForEach-Object { $_.Line }
+              Get-Content logs\run.log | Select-String -Pattern '^size ' | Select-Object -First 5 | ForEach-Object { $_.Line }
+              Get-Content logs\run.log | Select-String -Pattern '^\d+: ' | Select-Object -First 12 | ForEach-Object { $_.Line }
+              Copy-Item logs\run.log "logs\$name-$i.log"
+              Copy-Item logs\run.err "logs\$name-$i.err"
+            }
           }
+          "== ${name}: $failed failed of $($config.runs + 1)"
+          $total += $failed
+          if ($config.variable) { Remove-Item "env:$($config.variable)" }
         }
-        exit $failed
+        exit $total
     - uses: actions/upload-artifact@v7
       if: ${{ !cancelled() }}
       with:

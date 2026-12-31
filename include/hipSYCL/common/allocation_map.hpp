@@ -339,8 +339,9 @@ private:
       return false;
     }
     
-    __atomic_store_n(allocation_size_ptr, v.allocation_size, __ATOMIC_RELEASE);
+    // The allocation size marks the entry as valid, so it must be stored last.
     current_node.entries[local_address].UserPayload::operator=(v);
+    __atomic_store_n(allocation_size_ptr, v.allocation_size, __ATOMIC_RELEASE);
     
     current_node.num_entries.fetch_add(
         1, std::memory_order_acq_rel);
@@ -454,7 +455,7 @@ private:
     : _op_counter{op_counter} {
       int expected = 0;
       while (!_op_counter.compare_exchange_strong(
-          expected, -1, std::memory_order_release, std::memory_order_relaxed)) {
+          expected, -1, std::memory_order_acquire, std::memory_order_relaxed)) {
         expected = 0;
       }
     }
@@ -472,7 +473,7 @@ private:
     : _op_counter{op_counter} {
       int expected = std::max(0, _op_counter.load(std::memory_order_acquire));
       while (!_op_counter.compare_exchange_strong(
-          expected, expected+1, std::memory_order_release,
+          expected, expected+1, std::memory_order_acquire,
           std::memory_order_relaxed)) {
         if(expected < 0)
           expected = 0;

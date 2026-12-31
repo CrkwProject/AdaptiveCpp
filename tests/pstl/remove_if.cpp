@@ -13,6 +13,9 @@
 #include <execution>
 #include <utility>
 #include <vector>
+#include <chrono>
+#include <cstdio>
+#include <thread>
 
 #include <boost/test/unit_test.hpp>
 #include <boost/mp11/list.hpp>
@@ -40,7 +43,25 @@ void test_remove_if(Policy&& pol, Generator&& gen, std::size_t problem_size,
   BOOST_CHECK(std::distance(dest_device.begin(), ret) ==
               std::distance(dest_host.begin(), ret_reference));
 
+  std::vector<T> snapshot = dest_device;
   BOOST_CHECK(dest_device == dest_host);
+  if(snapshot != dest_host) {
+    std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    std::printf("size %d, returned %d, data %p, device %p, host %p, late writes %d\n",
+                static_cast<int>(problem_size),
+                static_cast<int>(std::distance(dest_device.begin(), ret)),
+                static_cast<void*>(data.data()),
+                static_cast<void*>(dest_device.data()),
+                static_cast<void*>(dest_host.data()),
+                static_cast<int>(snapshot != dest_device));
+    for(std::size_t i = 0; i < problem_size; ++i)
+      if(snapshot[i] != dest_host[i])
+        std::printf("%d: %d expected %d original %d now %d\n",
+                    static_cast<int>(i), static_cast<int>(snapshot[i]),
+                    static_cast<int>(dest_host[i]), static_cast<int>(data[i]),
+                    static_cast<int>(dest_device[i]));
+    std::fflush(stdout);
+  }
 }
 
 using types = boost::mp11::mp_list<int>;
