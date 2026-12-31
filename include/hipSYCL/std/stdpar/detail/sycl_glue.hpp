@@ -691,39 +691,43 @@ private:
       return;
     }
 
-    if (thread_local_storage::get().disabled_stack == 0) {
-          
-      push_disabled();
-      static detail::usm_context ctx;
-      pop_disabled();
-
-      if(!detail::usm_context::is_alive())
-        // If the runtime has already shut down, we cannot really
-        // reliably free things anymore :( Currently, we just ignore
-        // the request.
-        return;
-
-      push_disabled();
-      auto* map_entry = get()._allocation_map.get_entry_of_root_address(
-              reinterpret_cast<uint64_t>(ptr));
-      if (!map_entry) {
-        system_free(ptr);
-      } else {
-        uint64_t allocation_size = map_entry->allocation_size;
-        void* usm_allocation = map_entry->usm_allocation;
-
-        get()._allocation_map.erase(reinterpret_cast<uint64_t>(ptr));
-        memory_pool* mem_pool = get().get_memory_pool();
-        if(mem_pool && mem_pool->is_from_pool(ptr)) {
-          mem_pool->release(ptr, allocation_size);
-        } else {
-          sycl::free(usm_allocation, ctx.get());
-        }
-      }
-      pop_disabled();
-    } else {
+    // While interception is disabled, usually only regular memory is released. However,
+    // USM allocations can also end up here, and the system cannot release those.
+    if (thread_local_storage::get().disabled_stack != 0 &&
+        (_is_destroyed || !get()._allocation_map.get_entry_of_root_address(
+                              reinterpret_cast<uint64_t>(ptr)))) {
       system_free(ptr);
+      return;
     }
+
+    push_disabled();
+    static detail::usm_context ctx;
+    pop_disabled();
+
+    if(!detail::usm_context::is_alive())
+      // If the runtime has already shut down, we cannot really
+      // reliably free things anymore :( Currently, we just ignore
+      // the request.
+      return;
+
+    push_disabled();
+    auto* map_entry = get()._allocation_map.get_entry_of_root_address(
+            reinterpret_cast<uint64_t>(ptr));
+    if (!map_entry) {
+      system_free(ptr);
+    } else {
+      uint64_t allocation_size = map_entry->allocation_size;
+      void* usm_allocation = map_entry->usm_allocation;
+
+      get()._allocation_map.erase(reinterpret_cast<uint64_t>(ptr));
+      memory_pool* mem_pool = get().get_memory_pool();
+      if(mem_pool && mem_pool->is_from_pool(ptr)) {
+        mem_pool->release(ptr, allocation_size);
+      } else {
+        sycl::free(usm_allocation, ctx.get());
+      }
+    }
+    pop_disabled();
   }
 
   memory_pool* get_memory_pool() const {
@@ -778,6 +782,7 @@ private:
   }
   
   ~unified_shared_memory() {
+    _is_destroyed = true;
     if(_memory_pool) {
       _memory_pool->~memory_pool();
       detail::system_free(_memory_pool);
@@ -789,6 +794,7 @@ private:
     return usm_state;
   }
 
+  inline static std::atomic<bool> _is_destroyed = false;
   std::atomic<bool> _is_initialized;
   allocation_map_t _allocation_map;
   memory_pool* _memory_pool;
@@ -938,6 +944,12 @@ void operator delete[]( void* ptr, std::align_val_t,
   hipsycl::stdpar::unified_shared_memory::aligned_free(ptr);
 }
 
+#ifdef _WIN32
+#pragma clang diagnostic push
+// We intentionally replace functions that would otherwise be imported from a DLL
+#pragma clang diagnostic ignored "-Winconsistent-dllimport"
+#endif
+
 /* libc++, libstdc++ and the Microsoft STL all define std::malloc as ::malloc and similarly
  * for std::calloc, std::aligned_alloc, and std::free, so it is enough to 
  * implement the global functions here. */
@@ -963,6 +975,7 @@ void free(void* ptr) {
 // We have to provide it as well: Otherwise, other translation units would not use
 // our free(), and the import library that then provides it also defines free() again.
 extern "C" __declspec(selectany) void (*__imp_free)(void*) = &free;
+#pragma clang diagnostic pop
 #endif
 
 #endif

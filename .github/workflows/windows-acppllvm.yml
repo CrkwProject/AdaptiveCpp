@@ -197,17 +197,31 @@ jobs:
       if: ${{ !cancelled() && steps.build-sscp.outcome == 'success' }}
       run: |
         cd $env:GITHUB_WORKSPACE/build/tests-sscp
-        cmake -DWITH_PSTL_TESTS=ON .
+        # /debug only generates the symbol names for stack traces
+        cmake -DWITH_PSTL_TESTS=ON -DCMAKE_EXE_LINKER_FLAGS="-Wl,/debug,/opt:ref,/opt:icf" .
         ninja -j2 pstl_tests
     - name: run C++ standard parallelism tests
       if: ${{ !cancelled() && steps.build-stdpar.outcome == 'success' }}
       timeout-minutes: 30
       run: |
         cd $env:GITHUB_WORKSPACE/build/tests-sscp
-        .\pstl_tests.exe
+        .\pstl_tests.exe --log_level=test_suite > pstl_tests.log
+        $result = $LASTEXITCODE
+        # The end shows which test was running if the application crashed
+        Get-Content pstl_tests.log -Tail 40
+        "Exit code: 0x{0:X8}" -f $result
+        if ($result -ne 0) {
+          # Obtain the stack trace of the crash
+          $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
+          if (Test-Path $cdb) {
+            & $cdb -g -G -c ".lastevent; kn 80; ~*kn 40; q" .\pstl_tests.exe > cdb.log
+            Get-Content cdb.log -Tail 250
+          }
+          exit 1
+        }
     - name: build and run C++ standard parallelism application
       if: ${{ !cancelled() && steps.build-sscp.outcome == 'success' }}
-      timeout-minutes: 10
+      timeout-minutes: 15
       run: |
         cd $env:GITHUB_WORKSPACE/build/tests-sscp
         # Both with the static and the DLL version of the C runtime
@@ -215,8 +229,13 @@ jobs:
         foreach ($flags in @(@(), $dll_runtime)) {
           python $env:GITHUB_WORKSPACE/install/bin/acpp "$env:GITHUB_WORKSPACE/AdaptiveCpp/tests/compiler/stdpar/memory-interception.cpp" -o stdpar_app.exe --acpp-targets=generic --acpp-stdpar --acpp-stdpar-unconditional-offload -O3 @flags
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\stdpar_app.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Run it repeatedly, since errors related to threads may only occur sometimes
+          foreach ($i in 1..50) {
+            .\stdpar_app.exe > stdpar_app.log
+            $result = $LASTEXITCODE
+            if ($i -eq 1 -or $result -ne 0) { Get-Content stdpar_app.log }
+            if ($result -ne 0) { "Run $i, exit code: 0x{0:X8}" -f $result; exit 1 }
+          }
         }
     - name: run compiler tests
       if: ${{ !cancelled() && steps.build-sscp.outcome == 'success' }}

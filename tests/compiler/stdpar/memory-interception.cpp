@@ -114,4 +114,52 @@ int main() {
   for(auto& thread : threads)
     thread.join();
   std::printf("threads: %d\n", std::accumulate(results.begin(), results.end(), 0));
+
+  // Threads that terminate while others are starting or still using the device
+  // CHECK: short-lived threads: 200000
+  std::vector<int> sums(200);
+  for(int round = 0; round < 25; ++round) {
+    std::vector<std::thread> batch;
+    for(int t = 0; t < 8; ++t)
+      batch.emplace_back([&sums, index = round * 8 + t] {
+        std::vector<int> local(1000);
+        std::fill(std::execution::par_unseq, local.begin(), local.end(), 1);
+        sums[index] = std::accumulate(local.begin(), local.end(), 0);
+      });
+    for(auto& thread : batch)
+      thread.join();
+  }
+  std::printf("short-lived threads: %d\n",
+              std::accumulate(sums.begin(), sums.end(), 0));
+
+  // Release memory in a different thread, and with a different state of the
+  // interception than during the allocation
+  // CHECK: release: 0
+  using memory = hipsycl::stdpar::unified_shared_memory;
+  int num_leaked = 0;
+  for(int i = 0; i < 100; ++i) {
+    int* usm = new int[1000];
+    int* usm_other_thread = new int[1000];
+    auto* usm_aligned = new overaligned[3];
+    void* usm_malloc = std::malloc(100);
+    std::fill(std::execution::par_unseq, usm, usm + 1000, i);
+
+    memory::push_disabled();
+    int* regular = new int[1000];
+    auto* regular_aligned = new overaligned[3];
+    delete[] usm;
+    delete[] usm_aligned;
+    std::free(usm_malloc);
+    memory::pop_disabled();
+    delete[] regular;
+    delete[] regular_aligned;
+    std::thread{[=] { delete[] usm_other_thread; }}.join();
+
+    memory::allocation_lookup_result result;
+    for(void* ptr : {static_cast<void*>(usm), static_cast<void*>(usm_aligned),
+                     usm_malloc, static_cast<void*>(usm_other_thread)})
+      if(memory::allocation_lookup(ptr, result) && result.root_address == ptr)
+        ++num_leaked;
+  }
+  std::printf("release: %d\n", num_leaked);
 }
