@@ -15,6 +15,7 @@
 
 
 #include <llvm/ADT/StringRef.h>
+#include <llvm/Demangle/Demangle.h>
 #include <llvm/ADT/DenseMap.h>
 #include <llvm/IR/GlobalValue.h>
 #include <llvm/Transforms/Utils/ValueMapper.h>
@@ -33,10 +34,50 @@ namespace compiler {
 
 namespace {
 
+bool isMSVCMangled(llvm::StringRef Name) {
+  return llvmutils::starts_with(Name, "?");
+}
+
+// Returns the qualified name of the function followed by its parameters. For entities
+// that are local to a function, returns the name of the outermost function
+// instead if ResolveLocal is true, and an empty string otherwise.
+std::string getMSVCQualifiedName(llvm::StringRef Name, bool ResolveLocal) {
+  const auto Flags = static_cast<llvm::MSDemangleFlags>(
+      llvm::MSDF_NoAccessSpecifier | llvm::MSDF_NoCallingConvention | llvm::MSDF_NoReturnType |
+      llvm::MSDF_NoMemberType);
+  int Status = 0;
+#if LLVM_VERSION_MAJOR >= 17
+  char* Demangled = llvm::microsoftDemangle(Name, nullptr, &Status, Flags);
+#else
+  char *Demangled = llvm::microsoftDemangle(Name.str().c_str(), nullptr, nullptr, nullptr,
+                                            &Status, Flags);
+#endif
+  if(!Demangled)
+    return {};
+  std::string Result = Demangled;
+  std::free(Demangled);
+
+  // Local entities look like
+  // `public: void __cdecl ns::outer(void)'::`1'::local::member(void)
+  // Our flags do not affect the declaration of the outer function.
+  if(!Result.empty() && Result[0] == '`') {
+    const std::string CallingConvention = "__cdecl ";
+    auto Pos = Result.find(CallingConvention);
+    if(!ResolveLocal || Pos == std::string::npos)
+      return {};
+    return Result.substr(Pos + CallingConvention.size());
+  }
+  return Result;
+}
+
 std::string addABITag(llvm::StringRef OriginalName, llvm::StringRef ABITag) {
   auto makeFallBackName = [&](){
     return OriginalName.str()+"_"+ABITag.str();
   };
+
+  // ABI tags do not exist in the MSVC ABI
+  if(isMSVCMangled(OriginalName))
+    return makeFallBackName();
 
   auto FirstNumber = OriginalName.find_first_of("0123456789");
   if(FirstNumber == std::string::npos)
@@ -72,6 +113,9 @@ bool NameStartsWithItaniumIdentifier(llvm::StringRef Name, llvm::StringRef Ident
 
 bool isRestrictedToRegularMalloc(llvm::Function* F) {
   llvm::StringRef Name = F->getName();
+  if(isMSVCMangled(Name))
+    return llvmutils::starts_with(getMSVCQualifiedName(Name, true), "hipsycl::");
+
   if(!llvmutils::starts_with(Name, "_Z"))
     return false;
   
@@ -83,11 +127,25 @@ bool isRestrictedToRegularMalloc(llvm::Function* F) {
 
 bool isStdFunction(llvm::Function* F) {
   llvm::StringRef Name = F->getName();
+  if(isMSVCMangled(Name))
+    return llvmutils::starts_with(getMSVCQualifiedName(Name, false), "std::");
+
   if(llvmutils::starts_with(Name, "_ZNSt") ||
      llvmutils::starts_with(Name, "_ZSt") ||
      llvmutils::starts_with(Name, "_ZNKSt"))
     return true;
   return false;
+}
+
+void makeLinkOnceODR(llvm::Function* F) {
+  F->setLinkage(llvm::GlobalValue::LinkOnceODRLinkage);
+  if(!F->isDeclaration()) {
+    // The definition might previously have been expected in another DLL
+    F->setDLLStorageClass(llvm::GlobalValue::DefaultStorageClass);
+    if(llvm::Triple(F->getParent()->getTargetTriple()).isOSBinFormatCOFF())
+      F->setDSOLocal(true);
+    llvmutils::assignOwnComdat(F);
+  }
 }
 
 template<class SetT>
@@ -157,7 +215,14 @@ llvm::PreservedAnalyses MallocToUSMPass::run(llvm::Module &M, llvm::ModuleAnalys
        {"_ZdaPvm", "_ZdaPv", "_ZdaPvRKSt9nothrow_t", "_ZdlPv", "_ZdlPvSt11align_val_t",
         "_ZdaPvmSt11align_val_t", "_ZdlPvRKSt9nothrow_t", "_ZdlPvSt11align_val_tRKSt9nothrow_t",
         "free", "_ZdlPvm", "_ZdaPvSt11align_val_t", "_ZdaPvSt11align_val_tRKSt9nothrow_t",
-        "_ZdlPvmSt11align_val_t"}) {
+        "_ZdlPvmSt11align_val_t",
+        // MSVC ABI
+        "??3@YAXPEAX@Z", "??_V@YAXPEAX@Z", "??3@YAXPEAX_K@Z", "??_V@YAXPEAX_K@Z",
+        "??3@YAXPEAXW4align_val_t@std@@@Z", "??_V@YAXPEAXW4align_val_t@std@@@Z",
+        "??3@YAXPEAX_KW4align_val_t@std@@@Z", "??_V@YAXPEAX_KW4align_val_t@std@@@Z",
+        "??3@YAXPEAXAEBUnothrow_t@std@@@Z", "??_V@YAXPEAXAEBUnothrow_t@std@@@Z",
+        "??3@YAXPEAXW4align_val_t@std@@AEBUnothrow_t@1@@Z",
+        "??_V@YAXPEAXW4align_val_t@std@@AEBUnothrow_t@1@@Z"}) {
     KnownFreeFunctions.insert(S);
   }
   for (const auto &S : {
@@ -171,6 +236,12 @@ llvm::PreservedAnalyses MallocToUSMPass::run(llvm::Module &M, llvm::ModuleAnalys
            "_Znam",
            "_Znwm",
            "_ZnamRKSt9nothrow_t",
+           // MSVC ABI
+           "??2@YAPEAX_K@Z", "??_U@YAPEAX_K@Z",
+           "??2@YAPEAX_KW4align_val_t@std@@@Z", "??_U@YAPEAX_KW4align_val_t@std@@@Z",
+           "??2@YAPEAX_KAEBUnothrow_t@std@@@Z", "??_U@YAPEAX_KAEBUnothrow_t@std@@@Z",
+           "??2@YAPEAX_KW4align_val_t@std@@AEBUnothrow_t@1@@Z",
+           "??_U@YAPEAX_KW4align_val_t@std@@AEBUnothrow_t@1@@Z",
        }) {
     KnownAllocFunctions.insert(S);
   }
@@ -268,9 +339,11 @@ llvm::PreservedAnalyses MallocToUSMPass::run(llvm::Module &M, llvm::ModuleAnalys
     // This is safe because when generating the callgraph, we already
     // exclude available_externally functions that have their address taken.
     if(NewF->getLinkage() == llvm::GlobalValue::AvailableExternallyLinkage)
-      NewF->setLinkage(llvm::GlobalValue::LinkOnceODRLinkage);
-    
+      makeLinkOnceODR(NewF);
+
     NewF->setName(addABITag(NewF->getName(), ForcedRegularMallocABITag));
+    if(F->hasComdat() || NewF->hasLinkOnceODRLinkage())
+      llvmutils::assignOwnComdat(NewF);
 
     DuplicatedFunctions[F] = NewF;
     ReplacementSubCallgraph.insert(NewF);
@@ -309,8 +382,8 @@ llvm::PreservedAnalyses MallocToUSMPass::run(llvm::Module &M, llvm::ModuleAnalys
     UnmodifiedFuncDecl->setVisibility(MemoryF->getVisibility());
     UnmodifiedFuncDecl->setAttributes(MemoryF->getAttributes());
     
-    MemoryF->setLinkage(llvm::GlobalValue::LinkOnceODRLinkage);
     MemoryF->setVisibility(llvm::GlobalValue::DefaultVisibility);
+    makeLinkOnceODR(MemoryF);
 
     // Replace all uses from within the restricted function call graph
     MemoryF->replaceUsesWithIf(UnmodifiedFuncDecl, [&](llvm::Use& U) -> bool {
@@ -331,7 +404,7 @@ llvm::PreservedAnalyses MallocToUSMPass::run(llvm::Module &M, llvm::ModuleAnalys
 
   // Internalize memory management definitions
   for(auto* F: ManagedFreeFunctions)
-    F->setLinkage(llvm::GlobalValue::LinkOnceODRLinkage);
+    makeLinkOnceODR(F);
     
   // Ideally, we could insert an ABI tag for every function that uses USM, such that external
   // libraries do not ODR-resolve symbols to functions using USM when the libraries have not
@@ -349,14 +422,14 @@ llvm::PreservedAnalyses MallocToUSMPass::run(llvm::Module &M, llvm::ModuleAnalys
         !RestrictedEntrypoints.contains(&F) && !ReplacementSubCallgraph.contains(&F)) {
       // Only consider functions in std:: that have a definition
       if(!F.isDeclaration() && isStdFunction(&F)) {
-        F.setName(addABITag(F.getName(), USMABITag));
+        llvmutils::renameFunction(&F, addABITag(F.getName(), USMABITag));
         // There are certain functions around basic_string that have available_externally linkage,
         // meaning that although we have a definition, the linker will try to link them to external
         // symbols.
         // We need to internalize these symbols and ensure that our definition is used
         // to obtain the correct USM behavior, and avoid linking issues when adding the ABI tag.
         if(F.getLinkage() == llvm::GlobalValue::AvailableExternallyLinkage) {
-          F.setLinkage(llvm::GlobalValue::LinkOnceODRLinkage);
+          makeLinkOnceODR(&F);
         }
       }
     }

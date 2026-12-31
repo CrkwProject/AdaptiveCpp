@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <execution>
 #include <vector>
+#include <cstdint>
 #include <cstdlib>
 
 #include <boost/test/unit_test.hpp>
@@ -48,6 +49,8 @@ BOOST_AUTO_TEST_CASE(pstl_global_malloc_free) {
   free(p1);
 }
 
+// Not provided by the Microsoft C++ standard library
+#ifndef _WIN32
 BOOST_AUTO_TEST_CASE(pstl_aligned_alloc) {
   constexpr std::size_t alignment = 8;
   constexpr std::size_t size = alignment * 8;
@@ -64,6 +67,26 @@ BOOST_AUTO_TEST_CASE(pstl_aligned_alloc) {
     BOOST_CHECK_EQUAL(host_data[i], p1[i]);
 
   std::free(p1);
+}
+#endif
+
+BOOST_AUTO_TEST_CASE(pstl_aligned_new) {
+  // Larger than the alignment that regular allocations guarantee
+  struct alignas(64) overaligned {
+    int value;
+  };
+  constexpr std::size_t size = 64;
+
+  auto *p1 = new overaligned[size];
+  BOOST_CHECK(reinterpret_cast<std::uintptr_t>(p1) % alignof(overaligned) == 0);
+
+  std::for_each(std::execution::par_unseq, p1, p1 + size,
+                [](overaligned &x) { x.value = 42; });
+
+  for (std::size_t i = 0; i < size; ++i)
+    BOOST_CHECK_EQUAL(p1[i].value, 42);
+
+  delete[] p1;
 }
 
 BOOST_AUTO_TEST_CASE(pstl_memory_pool_release_reclaims_space) {

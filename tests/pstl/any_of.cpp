@@ -11,7 +11,6 @@
 
 #include <algorithm>
 #include <execution>
-#include <pstl/glue_execution_defs.h>
 #include <utility>
 #include <vector>
 

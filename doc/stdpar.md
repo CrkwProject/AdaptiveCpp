@@ -5,7 +5,9 @@ AdaptiveCpp supports automatic offloading of C++ standard algorithms.
 ## Installation & dependencies
 
 C++ standard parallelism offload requires LLVM >= 15. It is automatically enabled when a sufficiently new LLVM is detected. Requires `cmake -DACPP_COMPILER_FEATURE_PROFILE=full` (this is the default setting) at cmake configure time.
-C++ standard parallelism offload currently is only supported in conjunction with `libstdc++` >= 11. Other standard C++ standard library versions may or may not work. Support for `libc++` is likely easy to add if there is demand. It is not supported on Windows with the Microsoft C++ standard library.
+C++ standard parallelism offload currently is supported in conjunction with `libstdc++` >= 11 and, on Windows, with the Microsoft C++ standard library of Visual Studio 2022. Other standard C++ standard library versions may or may not work. Support for `libc++` is likely easy to add if there is demand.
+
+The device must support shared USM allocations. This is currently not the case for the Vulkan backend.
 
 ## Using accelerated C++ standard parallelism
 
@@ -163,6 +165,11 @@ Functions for memory allocation are only exchanged for USM variants within trans
 
 Note that in C++ due to the one definition rule (ODR) the linker may in certain circumstances pick one definition of a symbol when multiple definitions are available. This can potentially be a problem if a user-defined function is both defined in a translation unit compiled with `--acpp-stdpar` and one without it. In this case, there is no guarantee that the linker will pick the variant that does USM allocations. Be aware that the most vulnerable code for this issue might not only be user code directly, but also header-only library code such as `std::` functions (think of e.g. the allocations performed by `std::vector` of common types) as these functions may be commonly used in multiple translation units.
 **We therefore recommend that if you enable `--acpp-stdpar` for one translation unit, you also enable it for the other translation units in your project!**
+
+On Windows, there are additional restrictions, because each DLL has its own `operator delete`, and because the C runtime can also be a DLL:
+* Memory that has been allocated by code compiled with `--acpp-stdpar` must be released in the same executable or DLL.
+* If it has been allocated using `malloc`, the translation unit that calls `free` must have been compiled with `--acpp-stdpar`, too.
+* `_aligned_malloc` and `_aligned_free` are not replaced. Use the aligned versions of `operator new` and `operator delete` for overaligned memory that is accessed in offloaded algorithms.
 
 Such issues are not present for the functions defined in the SYCL headers, because the compiler inserts special ABI tags into their symbol names when compiled with `--acpp-stdpar` to distinguish them from the regular variants, thus preventing such linking issues. Unfortunately, we cannot do the same for client code because we cannot know if other translation or linkage units will attempt to link against the user code, and expect the unaltered symbol names.
 

@@ -1,4 +1,3 @@
-// UNSUPPORTED: system-windows
 // RUN: %acpp %s --acpp-targets=generic -O0 -std=c++17 -fsyntax-only \
 // RUN:   -isystem %S/../../../include/hipSYCL/std/stdpar -I%S/../../../include \
 // RUN:   -Wno-deprecated-declarations -Wno-format-security
@@ -11,8 +10,7 @@
 #include <functional>
 #include <type_traits>
 
-// Instantiate the supported overloads, including their host-fallback bodies
-// (except the pre-existing default-sort issue noted below).
+// Instantiate the supported overloads, including their host-fallback bodies.
 // libc++ policies cannot be copied or default-constructed, and its native
 // PSTL lacks several of these overloads (notably copy_if and scans).
 template<class Policy>
@@ -69,10 +67,7 @@ void instantiate_algorithms(const Policy& policy, int* first, int* last,
   (void)std::equal(policy, first, last, second, equal);
   (void)std::equal(policy, first, last, second, second + 4);
   (void)std::equal(policy, first, last, second, second + 4, equal);
-  // The existing device sort cannot deduce Compare without an explicit
-  // comparator. Check this signature only; host-fallback.cpp exercises its
-  // serial fallback. The explicit-comparator overload is instantiated below.
-  static_assert(std::is_same_v<decltype(std::sort(policy, first, last)), void>);
+  std::sort(policy, first, last);
   std::sort(policy, first, last, less);
   (void)std::is_sorted(policy, first, last);
   (void)std::is_sorted(policy, first, last, less);

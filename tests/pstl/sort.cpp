@@ -63,4 +63,14 @@ BOOST_AUTO_TEST_CASE(par_unseq_non_pow2_ascending) {
   test_sort(std::execution::par_unseq, 1000, [](int i){return i;});
 }
 
+BOOST_AUTO_TEST_CASE(par_unseq_no_comparator) {
+  std::vector<int> data(1000);
+  for(int i = 0; i < data.size(); ++i)
+    data[i] = -i;
+
+  std::sort(std::execution::par_unseq, data.begin(), data.end());
+
+  BOOST_CHECK(std::is_sorted(data.begin(), data.end()));
+}
+
 BOOST_AUTO_TEST_SUITE_END()

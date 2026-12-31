@@ -23,10 +23,7 @@
 #include <cassert>
 
 #include "hipSYCL/common/allocation_map.hpp"
-
-
-extern "C" void *__libc_malloc(size_t);
-extern "C" void __libc_free(void*);
+#include "system_malloc.hpp"
 
 namespace hipsycl::stdpar {
 
@@ -41,23 +38,23 @@ public:
   value_type*
   allocate(std::size_t n)
   {
-    void* ptr = __libc_malloc(sizeof(T) * n);
+    void* ptr = detail::system_malloc(sizeof(T) * n);
     return static_cast<value_type*>(ptr);
   }
 
   void
   deallocate(value_type* p, std::size_t) noexcept {
-    __libc_free(p);
+    detail::system_free(p);
   }
 };
 
 struct libc_untyped_allocator {
   static void* allocate(size_t n) {
-    return __libc_malloc(n);
+    return detail::system_malloc(n);
   }
 
   static void deallocate(void* ptr) {
-    __libc_free(ptr);
+    detail::system_free(ptr);
   }
 };
 

@@ -11,6 +11,9 @@
 #ifndef HIPSYCL_PSTL_HPP
 #define HIPSYCL_PSTL_HPP
 
+#ifdef _MSVC_STL_VERSION
+#include "../detail/msvc_host_fallback.hpp"
+#endif
 #include "algorithm.hpp"
 #include "numeric.hpp"
 

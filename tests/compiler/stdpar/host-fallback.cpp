@@ -1,4 +1,3 @@
-// UNSUPPORTED: system-windows
 // RUN: %acpp %s --acpp-targets=generic -std=c++17 -O2 -I%S/../../../include \
 // RUN:   -D_GLIBCXX_USE_TBB_PAR_BACKEND=0 -o %t
 // RUN: %t
@@ -11,12 +10,16 @@
 #include <execution>
 #include <numeric>
 #include <cassert>
+#include <csignal>
 #include <cstdlib>
 #include <exception>
 #include <new>
 
 #include <hipSYCL/std/stdpar/detail/execution_fwd.hpp>
 #include <hipSYCL/std/stdpar/detail/stdpar_defs.hpp>
+#ifdef _MSVC_STL_VERSION
+#include <hipSYCL/std/stdpar/detail/msvc_host_fallback.hpp>
+#endif
 
 #define HOST_FALLBACK(algorithm, ...) \
   HIPSYCL_STDPAR_HOST_FALLBACK(algorithm, hipsycl::stdpar::par_unseq_host_fallback, __VA_ARGS__)
@@ -29,6 +32,9 @@ int main(int argc, char** argv) {
     // A user-thrown bad_alloc must terminate too, not be mistaken for failure
     // to allocate the parallel algorithm's own temporary storage.
     std::set_terminate([] { std::_Exit(0); });
+    // The Microsoft runtime has one terminate handler per thread; the default
+    // handler in the threads of the algorithm calls abort().
+    std::signal(SIGABRT, [](int) { std::_Exit(0); });
     try {
       HOST_FALLBACK(for_each, data, data + 4, [&](int&) {
         if(argv[1][0] == 'b')

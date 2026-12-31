@@ -220,7 +220,11 @@ if(WITH_PSTL_TESTS)
   # which then cannot free it anymore. We we need to selectively enable it only for the actual test code.
   target_compile_definitions(pstl_tests PRIVATE -DHIPSYCL_STDPAR_MEMORY_MANAGEMENT_DEFAULT_DISABLED)
   target_include_directories(pstl_tests PRIVATE ${Boost_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR} ${OpenMP_CXX_INCLUDE_DIRS})
-  target_link_libraries(pstl_tests PRIVATE Threads::Threads -ltbb)
+  target_link_libraries(pstl_tests PRIVATE Threads::Threads)
+  if(NOT WIN32)
+    # libstdc++ uses TBB for its parallel algorithms on the host
+    target_link_libraries(pstl_tests PRIVATE -ltbb)
+  endif()
   add_sycl_to_target(TARGET pstl_tests)
 endif()
 

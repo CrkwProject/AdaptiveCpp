@@ -22,6 +22,11 @@
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/InstrTypes.h>
 #include <llvm/IR/PassManager.h>
+#if LLVM_VERSION_MAJOR >= 17
+#include <llvm/IR/EHPersonalities.h>
+#else
+#include <llvm/Analysis/EHPersonalities.h>
+#endif
 
 
 namespace hipsycl {
@@ -197,6 +202,38 @@ void forEachStdparFunction(llvm::Module& M, Handler&& H){
   });
 }
 
+// Returns the first instruction of the block before which other instructions can be inserted,
+// or nullptr if there is none. This is the case for catchswitch blocks, which only exist when
+// using Windows exception handling.
+llvm::Instruction* getFirstInsertionInst(llvm::BasicBlock* BB) {
+  auto It = BB->getFirstInsertionPt();
+  return It == BB->end() ? nullptr : &*It;
+}
+
+// Windows exception handling requires that calls inside of exception handlers
+// and cleanup code are annotated with the handler that they belong to.
+llvm::SmallVector<llvm::OperandBundleDef, 1> getFuncletBundle(llvm::Instruction* InsertBefore) {
+  llvm::SmallVector<llvm::OperandBundleDef, 1> Bundles;
+  llvm::Function* F = InsertBefore->getFunction();
+  if(!F->hasPersonalityFn() ||
+     !llvm::isScopedEHPersonality(llvm::classifyEHPersonality(F->getPersonalityFn())))
+    return Bundles;
+
+  auto BlockColors = llvm::colorEHFunclets(*F);
+  auto It = BlockColors.find(InsertBefore->getParent());
+  // If a block belongs to multiple handlers, it will be cloned by later passes.
+  if(It == BlockColors.end() || It->second.size() != 1)
+    return Bundles;
+
+  for(auto& I : *It->second.front()) {
+    if(auto* Pad = llvm::dyn_cast<llvm::FuncletPadInst>(&I))
+      Bundles.emplace_back("funclet", Pad);
+    if(!llvm::isa<llvm::PHINode>(&I))
+      break;
+  }
+  return Bundles;
+}
+
 template <class Handler>
 void forEachReachableInstructionRequiringSync(
     llvm::Instruction *Start, const llvm::SmallPtrSet<llvm::Function *, 16> &StdparFunctions,
@@ -213,8 +250,8 @@ void forEachReachableInstructionRequiringSync(
     return;
   }
 
-  llvm::Instruction* FirstInst = &(*Current->getParent()->getFirstInsertionPt());
-  if(Current == FirstInst) {
+  llvm::Instruction* FirstInst = getFirstInsertionInst(Current->getParent());
+  if(Current == FirstInst || !FirstInst) {
     CompletelyVisitedBlocks.insert(Current->getParent());
   }
 
@@ -295,6 +332,13 @@ void forEachReachableInstructionRequiringSync(
         H(Current);
         return;
       }
+      // Cleanup code that causes an exception to leave this function
+      if(auto* CRI = llvm::dyn_cast<llvm::CleanupReturnInst>(Current)) {
+        if(CRI->unwindsToCaller()) {
+          H(Current);
+          return;
+        }
+      }
     }
     Current = llvmutils::getNextNonDebugInstruction(Current);
   }
@@ -304,7 +348,10 @@ void forEachReachableInstructionRequiringSync(
   for(int i = 0; i < BB->getTerminator()->getNumSuccessors(); ++i) {
     llvm::BasicBlock* Successor = BB->getTerminator()->getSuccessor(i);
     if(Successor->size() > 0) {
-      llvm::Instruction* FirstI = &(*Successor->getFirstInsertionPt());
+      // nullptr for catchswitch: Then, the exception handlers follow
+      llvm::Instruction* FirstI = getFirstInsertionInst(Successor);
+      if(!FirstI)
+        FirstI = Successor->getTerminator();
       forEachReachableInstructionRequiringSync(
           FirstI, StdparFunctions, PotentialStoresForStdparArgs, CompletelyVisitedBlocks,
           NoStackPtrsInStdparAlgorithms, H);
@@ -324,6 +371,8 @@ llvm::PreservedAnalyses SyncElisionInliningPass::run(llvm::Module& M, llvm::Modu
         if (auto *BB = I->getParent()) {
           if (auto *Caller = BB->getParent()) {
             if (Caller != F && !Caller->hasFnAttribute(llvm::Attribute::AlwaysInline)) {
+              // Both attributes are incompatible; clang adds noinline at -O0
+              Caller->removeFnAttr(llvm::Attribute::NoInline);
               Caller->addFnAttr(llvm::Attribute::AlwaysInline);
             }
           }
@@ -352,6 +401,7 @@ llvm::PreservedAnalyses SyncElisionPass::run(llvm::Module &M, llvm::ModuleAnalys
 
   if(auto* SyncF = M.getFunction(BarrierBuiltinName)) {
     SyncF->setLinkage(llvm::GlobalValue::LinkOnceODRLinkage);
+    llvmutils::assignOwnComdat(SyncF);
     if (SyncF->hasFnAttribute(llvm::Attribute::NoInline)) {
       SyncF->removeFnAttr(llvm::Attribute::NoInline);
     }
@@ -408,7 +458,9 @@ llvm::PreservedAnalyses SyncElisionPass::run(llvm::Module &M, llvm::ModuleAnalys
       llvm::SmallVector<llvm::Instruction*, 8> StartPositions;
       if(I->isTerminator()) {
         for(int i = 0; i < I->getNumSuccessors(); ++i) {
-          StartPositions.push_back(&*(I->getSuccessor(i)->getFirstInsertionPt()));
+          llvm::BasicBlock* Successor = I->getSuccessor(i);
+          llvm::Instruction* FirstI = getFirstInsertionInst(Successor);
+          StartPositions.push_back(FirstI ? FirstI : Successor->getTerminator());
         }
       } else {
         StartPositions.push_back(llvmutils::getNextNonDebugInstruction(I));
@@ -422,7 +474,10 @@ llvm::PreservedAnalyses SyncElisionPass::run(llvm::Module &M, llvm::ModuleAnalys
             [&](llvm::Instruction *InsertSyncBefore) {
               HIPSYCL_DEBUG_INFO << "[stdpar] SyncElision: Inserting synchronization in function "
                                 << InsertSyncBefore->getParent()->getParent()->getName() << "\n";
-              llvm::CallInst::Create(SyncF->getFunctionType(), SyncF, "", llvmutils::makeInsertionPoint(InsertSyncBefore));
+              llvm::SmallVector<llvm::Value*, 1> NoArgs;
+              llvm::CallInst::Create(SyncF->getFunctionType(), SyncF, NoArgs,
+                                     getFuncletBundle(InsertSyncBefore), "",
+                                     llvmutils::makeInsertionPoint(InsertSyncBefore));
             });
       }
     }

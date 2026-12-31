@@ -19,7 +19,6 @@
 #include <cstdlib>
 #include <new>
 #include <string_view>
-#include <unistd.h>
 #include <optional>
 
 #include <hipSYCL/algorithms/util/allocation_cache.hpp>
@@ -36,14 +35,12 @@
 
 
 #include "allocation_map.hpp"
+#include "system_malloc.hpp"
 #include "hipSYCL/runtime/application.hpp"
 #include "hipSYCL/runtime/inorder_queue.hpp"
 #include "offload_heuristic_db.hpp"
 #include "hipSYCL/runtime/settings.hpp"
 #include "hipSYCL/sycl/info/device.hpp"
-
-extern "C" void *__libc_malloc(size_t);
-extern "C" void __libc_free(void*);
 
 namespace hipsycl::stdpar::detail {
 
@@ -408,7 +405,7 @@ public:
   memory_pool(std::size_t size)
       : _pool_size{size}, _pool{nullptr},
         _free_space_map{size > 0 ? size : 1024},
-        _page_size{static_cast<std::size_t>(sysconf(_SC_PAGESIZE))} {
+        _page_size{detail::get_page_size()} {
     init();
   }
 
@@ -510,6 +507,9 @@ class unified_shared_memory {
     int64_t most_recent_offload_batch;
     // Updated by schedule_to_queue()
     sycl::queue* most_recent_processing_queue;
+    // What has been returned by the SYCL allocation function. Differs from
+    // the address of the user for overaligned allocations.
+    void* usm_allocation;
   };
 
   using allocation_map_t = allocation_map<allocation_map_payload>;
@@ -531,10 +531,18 @@ public:
     if(thread_local_storage::get().disabled_stack == 0) {
       
       void* ptr = nullptr;
+      void* usm_allocation = nullptr;
       push_disabled();
       if (alignment != 0) {
-        ptr = sycl::aligned_alloc_shared(alignment, n,
-                                          detail::single_device_dispatch::get_queue());
+        // Backends do not guarantee any specific alignment for shared
+        // allocations, so we have to align the memory ourselves.
+        usm_allocation = sycl::malloc_shared(
+            n + alignment, detail::single_device_dispatch::get_queue());
+        if(usm_allocation) {
+          uint64_t address = reinterpret_cast<uint64_t>(usm_allocation);
+          ptr = reinterpret_cast<void*>((address + alignment - 1) / alignment *
+                                        alignment);
+        }
       } else {
         auto& usm_manager = get();
         // We need to lazily construct the memory pool because our free()
@@ -554,6 +562,7 @@ public:
         if(!ptr) {
           ptr = sycl::malloc_shared(n, detail::single_device_dispatch::get_queue());
         }
+        usm_allocation = ptr;
       }
       get()._is_initialized = true;
       pop_disabled();
@@ -563,24 +572,49 @@ public:
         v.allocation_size = n;
         v.most_recent_offload_batch = -1;
         v.most_recent_processing_queue = nullptr;
+        v.usm_allocation = usm_allocation;
         get()._allocation_map.insert(reinterpret_cast<uint64_t>(ptr), v);
       }
 
       return ptr;
 
     } else {
-      if(alignment != 0) {
-        void *ptr = 0;
-        posix_memalign(&ptr, alignment, n);
-        return ptr;
-      } else
-        return __libc_malloc(n);
+      if(alignment != 0)
+        return detail::system_aligned_malloc(alignment, n);
+      else
+        return detail::system_malloc(n);
     }
   }
 
   static void free(void* ptr) {
+    free(ptr, detail::system_free);
+  }
+
+  static void aligned_free(void* ptr) {
+    free(ptr, detail::system_aligned_free);
+  }
+
+
+  struct allocation_lookup_result {
+    void* root_address;
+    allocation_map_t::value_type* info;
+  };
+
+  static bool allocation_lookup(void* ptr, allocation_lookup_result& result) {
+    uint64_t root_address;
+    auto* ret = get()._allocation_map.get_entry(reinterpret_cast<uint64_t>(ptr), root_address);
+    if(!ret)
+      return false;
+
+    result.root_address = reinterpret_cast<void*>(root_address);
+    result.info = ret;
+    return true;
+  }
+private:
+  // system_free is used for memory that was not allocated by us
+  static void free(void* ptr, void (*system_free)(void*)) {
     if(!get()._is_initialized) {
-      __libc_free(ptr);
+      system_free(ptr);
       return;
     }
 
@@ -600,40 +634,25 @@ public:
       auto* map_entry = get()._allocation_map.get_entry_of_root_address(
               reinterpret_cast<uint64_t>(ptr));
       if (!map_entry) {
-        __libc_free(ptr);
+        system_free(ptr);
       } else {
         uint64_t allocation_size = map_entry->allocation_size;
+        void* usm_allocation = map_entry->usm_allocation;
 
         get()._allocation_map.erase(reinterpret_cast<uint64_t>(ptr));
         memory_pool* mem_pool = get().get_memory_pool();
         if(mem_pool && mem_pool->is_from_pool(ptr)) {
           mem_pool->release(ptr, allocation_size);
         } else {
-          sycl::free(ptr, ctx.get());
+          sycl::free(usm_allocation, ctx.get());
         }
       }
       pop_disabled();
     } else {
-      __libc_free(ptr);
+      system_free(ptr);
     }
   }
 
-  struct allocation_lookup_result {
-    void* root_address;
-    allocation_map_t::value_type* info;
-  };
-
-  static bool allocation_lookup(void* ptr, allocation_lookup_result& result) {
-    uint64_t root_address;
-    auto* ret = get()._allocation_map.get_entry(reinterpret_cast<uint64_t>(ptr), root_address);
-    if(!ret)
-      return false;
-
-    result.root_address = reinterpret_cast<void*>(root_address);
-    result.info = ret;
-    return true;
-  }
-private:
   memory_pool* get_memory_pool() const {
     return __atomic_load_n(&_memory_pool, __ATOMIC_ACQUIRE);
   }
@@ -641,7 +660,7 @@ private:
   void init_mem_pool() {
     std::lock_guard<std::mutex> pool_construction_lock{_pool_construction_lock};
     if (!get_memory_pool()) {
-      memory_pool* mem_pool = (memory_pool *)__libc_malloc(sizeof(memory_pool));
+      memory_pool* mem_pool = (memory_pool *)detail::system_malloc(sizeof(memory_pool));
       std::size_t pool_size = get_mem_pool_size_gb() * 1024 * 1024 * 1024;
 
       new (mem_pool) memory_pool{pool_size};
@@ -688,7 +707,7 @@ private:
   ~unified_shared_memory() {
     if(_memory_pool) {
       _memory_pool->~memory_pool();
-      __libc_free(_memory_pool);
+      detail::system_free(_memory_pool);
     }
   }
 
@@ -794,12 +813,12 @@ void operator delete[]( void* ptr ) noexcept {
 
 HIPSYCL_STDPAR_FREE
 void operator delete  ( void* ptr, std::align_val_t ) noexcept {
-  hipsycl::stdpar::unified_shared_memory::free(ptr);
+  hipsycl::stdpar::unified_shared_memory::aligned_free(ptr);
 }
 
 HIPSYCL_STDPAR_FREE
 void operator delete[]( void* ptr, std::align_val_t ) noexcept {
-  hipsycl::stdpar::unified_shared_memory::free(ptr);
+  hipsycl::stdpar::unified_shared_memory::aligned_free(ptr);
 }
 
 HIPSYCL_STDPAR_FREE
@@ -815,13 +834,13 @@ void operator delete[]( void* ptr, std::size_t ) noexcept {
 HIPSYCL_STDPAR_FREE
 void operator delete  ( void* ptr, std::size_t,
                         std::align_val_t ) noexcept {
-  hipsycl::stdpar::unified_shared_memory::free(ptr);
+  hipsycl::stdpar::unified_shared_memory::aligned_free(ptr);
 }
 
 HIPSYCL_STDPAR_FREE
 void operator delete[]( void* ptr, std::size_t,
                         std::align_val_t ) noexcept {
-  hipsycl::stdpar::unified_shared_memory::free(ptr);
+  hipsycl::stdpar::unified_shared_memory::aligned_free(ptr);
 }
 
 HIPSYCL_STDPAR_FREE
@@ -837,16 +856,16 @@ void operator delete[]( void* ptr, const std::nothrow_t& ) noexcept {
 HIPSYCL_STDPAR_FREE
 void operator delete  ( void* ptr, std::align_val_t,
                         const std::nothrow_t& ) noexcept {
-  hipsycl::stdpar::unified_shared_memory::free(ptr);
+  hipsycl::stdpar::unified_shared_memory::aligned_free(ptr);
 }
 
 HIPSYCL_STDPAR_FREE
 void operator delete[]( void* ptr, std::align_val_t,
                         const std::nothrow_t& ) noexcept {
-  hipsycl::stdpar::unified_shared_memory::free(ptr);
+  hipsycl::stdpar::unified_shared_memory::aligned_free(ptr);
 }
 
-/* Both libc++ and libstdc++ define std::malloc as ::malloc and similarly
+/* libc++, libstdc++ and the Microsoft STL all define std::malloc as ::malloc and similarly
  * for std::calloc, std::aligned_alloc, and std::free, so it is enough to 
  * implement the global functions here. */
 HIPSYCL_STDPAR_ALLOC
@@ -854,10 +873,12 @@ void* malloc(std::size_t size) {
   return hipsycl::stdpar::unified_shared_memory::malloc(size);
 }
 
+#ifndef _WIN32
 HIPSYCL_STDPAR_ALLOC
 void* aligned_alloc(std::size_t alignment, std::size_t size) {
   return hipsycl::stdpar::unified_shared_memory::malloc(size, alignment);
 }
+#endif
 
 HIPSYCL_STDPAR_FREE
 void free(void* ptr) {

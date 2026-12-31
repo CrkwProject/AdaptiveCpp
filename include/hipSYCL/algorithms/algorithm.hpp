@@ -1238,7 +1238,7 @@ sycl::event equal(sycl::queue &q,
   });
 }
 
-template <class RandomIt, class Compare>
+template <class RandomIt, class Compare = std::less<>>
 sycl::event sort(sycl::queue &q, RandomIt first, RandomIt last,
                  Compare comp = std::less<>{},
                  const std::vector<sycl::event>& deps = {}) {

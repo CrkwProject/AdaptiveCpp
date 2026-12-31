@@ -30,6 +30,19 @@ namespace hipsycl::stdpar {
 using par_unseq = std::execution::parallel_unsequenced_policy;
 using par = std::execution::parallel_policy;
 }
+#elif defined(_MSVC_STL_VERSION)
+// Only declare the policies: The Microsoft STL defines them in <execution>, and
+// loading all of <execution> here changes qualified lookup in templates declared
+// before the user's <execution> include.
+namespace std::execution {
+class parallel_unsequenced_policy;
+class parallel_policy;
+}
+
+namespace hipsycl::stdpar {
+using par_unseq = std::execution::parallel_unsequenced_policy;
+using par = std::execution::parallel_policy;
+}
 #else
 // Keep the policy-only include: loading all of <execution> here changes
 // qualified lookup in templates declared before the user's <execution> include.
@@ -61,12 +74,17 @@ struct is_execution_policy<hipsycl::stdpar::par_host_fallback_policy>
 #endif
 
 namespace hipsycl::stdpar {
+#ifdef _MSVC_STL_VERSION
+// Always copyable, but might not be defined yet.
+using par_unseq_argument = par_unseq;
+#else
 // libc++ policies cannot be copied. Preserve by-value interception for copyable
 // policies: otherwise the native ExecutionPolicy&& overload wins for mutable
 // lvalues and rvalues in libstdc++.
 using par_unseq_argument =
     std::conditional_t<std::is_copy_constructible_v<par_unseq>,
                        par_unseq, const par_unseq&>;
+#endif
 } // namespace hipsycl::stdpar
 
 

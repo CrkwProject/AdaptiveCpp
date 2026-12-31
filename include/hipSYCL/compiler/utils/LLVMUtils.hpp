@@ -12,7 +12,16 @@
 #define HIPSYCL_LLVMUTILS_HPP
 
 #include <llvm/ADT/StringRef.h>
+#include <llvm/ADT/Twine.h>
+#include <llvm/IR/Comdat.h>
+#include <llvm/IR/Function.h>
 #include <llvm/IR/Instruction.h>
+#include <llvm/IR/Module.h>
+#if LLVM_VERSION_MAJOR >= 17
+#include <llvm/TargetParser/Triple.h>
+#else
+#include <llvm/ADT/Triple.h>
+#endif
 #if LLVM_VERSION_MAJOR < 16
 #define IS_OPAQUE(pointer) (pointer->isOpaquePointerTy())
 #define HAS_TYPED_PTR 1
@@ -53,6 +62,27 @@ inline llvm::Instruction *getNextNonDebugInstruction(llvm::Instruction *I) {
 #else
   return I->getNextNode();
 #endif
+}
+
+// Puts the function into its own COMDAT, such that the linker can merge or discard it
+// independently of functions with other names. On COFF, this is also required for
+// all function definitions that may exist in multiple translation units.
+inline void assignOwnComdat(llvm::Function *F) {
+  llvm::Module *M = F->getParent();
+  if (F->isDeclarationForLinker() || F->hasLocalLinkage() ||
+      !llvm::Triple(M->getTargetTriple()).supportsCOMDAT())
+    return;
+  F->setComdat(M->getOrInsertComdat(F->getName()));
+}
+
+// Renames the function and, if it is part of a COMDAT, also changes the COMDAT.
+// Otherwise, the linker might discard the function in favor of one that still
+// uses the original name.
+inline void renameFunction(llvm::Function *F, const llvm::Twine &NewName) {
+  bool HasComdat = F->hasComdat();
+  F->setName(NewName);
+  if (HasComdat)
+    assignOwnComdat(F);
 }
 } // namespace hipsycl::llvmutils
 
