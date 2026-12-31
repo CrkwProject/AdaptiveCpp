@@ -205,7 +205,7 @@ vk_queue::setup_staging_buffers(vk_alloc_info *src_alloc_info,
     const uint64_t signal_value = ++_timeline_value;
 
     _host_worker(
-        [=]() mutable {
+        [=, profiling = _profiling]() mutable {
           vk::Semaphore semaphore = *_semaphore;
 
           HIPSYCL_DEBUG_INFO
@@ -226,10 +226,10 @@ vk_queue::setup_staging_buffers(vk_alloc_info *src_alloc_info,
             print_error(__acpp_here(), error_info{err_msg});
           }
 
-          if (_profiling && _profiling->start_time) {
+          if (profiling && profiling->start_time) {
             // Since we're dong work before command buffer starts executing,
             // use an earlier host timestamp
-            _profiling->start_time->take_host_timestamp();
+            profiling->start_time->take_host_timestamp();
           }
 
           void *vptr = src_alloc_info->_dev_mem.mapMemory(0, size);
