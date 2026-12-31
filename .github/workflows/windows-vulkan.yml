@@ -149,6 +149,8 @@ jobs:
           -DLLVM_ADAPTIVECPP_LINK_INTO_TOOLS=ON `
           -DWITH_OPENCL_BACKEND=OFF `
           -DWITH_VULKAN_BACKEND=ON `
+          -DCMAKE_SHARED_LINKER_FLAGS="/DEBUG" `
+          -DCMAKE_MODULE_LINKER_FLAGS="/DEBUG" `
           -DBoost_DIR="$env:GITHUB_WORKSPACE/install/lib/cmake/Boost-1.83.0" `
           -DBoost_COMPILER="clangw${{matrix.base_compiler}}" `
           -DLLVM_TOOL_BUGPOINT_BUILD=OFF `
@@ -179,7 +181,7 @@ jobs:
           "$env:GITHUB_WORKSPACE/AdaptiveCpp/tests" `
           -DBoost_DIR="$env:GITHUB_WORKSPACE/install/lib/cmake/Boost-1.83.0" `
           -DBoost_COMPILER="clangw${{matrix.base_compiler}}" `
-          -DCMAKE_CXX_FLAGS='-DBOOST_LIB_TOOLSET=\\\"clangw${{matrix.base_compiler}}\\\"'
+          -DCMAKE_CXX_FLAGS='-g -DBOOST_LIB_TOOLSET=\\\"clangw${{matrix.base_compiler}}\\\"'
 
         ninja -j2
 
@@ -195,3 +197,31 @@ jobs:
         cd $env:GITHUB_WORKSPACE/build/tests-sscp
         $env:ACPP_VISIBILITY_MASK="vk"
         .\rt_tests.exe
+
+    - name: diagnose group function crashes
+      if: always()
+      timeout-minutes: 60
+      run: |
+        cd $env:GITHUB_WORKSPACE/build/tests-sscp
+        $env:ACPP_VISIBILITY_MASK="vk"
+        $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
+        $have_cdb = Test-Path $cdb
+        echo "cdb available: $have_cdb"
+        for ($i = 1; $i -le 10; $i++) {
+          $log = "group_functions_$i.log"
+          if ($have_cdb) {
+            & $cdb -g -G -lines -c ".lastevent; .exr -1; .ecxr; kn 80; ~*kn 40; q" .\sycl_tests.exe -t group_functions_tests --catch_system_errors=no *> $log
+          } else {
+            .\sycl_tests.exe -t group_functions_tests *> $log
+          }
+          echo "=== run $i, exit code $LASTEXITCODE"
+          Get-Content $log -Tail 150
+        }
+        exit 0
+
+    - name: upload diagnosis logs
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: vulkan-diagnosis-${{matrix.clang_version}}
+        path: build/tests-sscp/group_functions_*.log
