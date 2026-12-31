@@ -1,0 +1,78 @@
+name: Diagnostico stdpar
+
+on:
+  push:
+    branches: ['diagnostico/stdpar-windows']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  stdpar:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        path: AdaptiveCpp
+    - uses: TheMrMilchmann/setup-msvc-dev@v4
+      with:
+        arch: x64
+    - uses: actions/download-artifact@v7
+      with:
+        name: AdaptiveCpp-LLVM20-Win
+        path: install
+        run-id: 53035138032
+        github-token: ${{ github.token }}
+    - name: Download Ninja
+      run: |
+        Invoke-WebRequest "https://github.com/ninja-build/ninja/releases/download/v1.11.1/ninja-win.zip" -OutFile ninja.zip
+        Expand-Archive -Path ninja.zip -DestinationPath $env:GITHUB_WORKSPACE\ninja_install
+        echo "CC=$env:GITHUB_WORKSPACE\install\bin\clang.exe" >> $env:GITHUB_ENV
+        echo "CXX=$env:GITHUB_WORKSPACE\install\bin\clang.exe" >> $env:GITHUB_ENV
+        echo "PATH=$env:GITHUB_WORKSPACE\install\bin;$env:GITHUB_WORKSPACE\ninja_install;$env:PATH" >> $env:GITHUB_ENV
+    - name: build
+      run: |
+        Copy-Item AdaptiveCpp\include\hipSYCL install\include\AdaptiveCpp -Recurse -Force
+        md build
+        cd build
+        cmake -GNinja -DACPP_TARGETS="generic" -DWITH_PSTL_TESTS=ON `
+          -DCMAKE_BUILD_TYPE=Release `
+          -DAdaptiveCpp_DIR="$env:GITHUB_WORKSPACE/install/lib/cmake/AdaptiveCpp" `
+          "$env:GITHUB_WORKSPACE/AdaptiveCpp/tests" `
+          -DBoost_DIR="$env:GITHUB_WORKSPACE/install/lib/cmake/Boost-1.83.0" `
+          -DBoost_COMPILER="clangw19" `
+          -DCMAKE_EXE_LINKER_FLAGS="-Wl,/debug,/opt:ref,/opt:icf" `
+          -DCMAKE_CXX_FLAGS='-DBOOST_LIB_TOOLSET=\\\"clangw19\\\"'
+        ninja pstl_tests
+    - name: run
+      timeout-minutes: 15
+      run: |
+        cd build
+        .\pstl_tests.exe --log_level=test_suite > pstl_tests.log
+        $result = $LASTEXITCODE
+        Get-Content pstl_tests.log -Tail 40
+        "Exit code: 0x{0:X8}" -f $result
+        exit $result
+    - name: stack trace
+      if: failure()
+      timeout-minutes: 10
+      run: |
+        cd build
+        $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
+        Test-Path $cdb
+        & $cdb -g -G -c ".lastevent; .exr -1; kn 80; ~*kn 40; q" .\pstl_tests.exe > cdb.log
+        Get-Content cdb.log -Tail 300
+    - name: application
+      if: ${{ !cancelled() }}
+      timeout-minutes: 15
+      run: |
+        python install/bin/acpp AdaptiveCpp/tests/compiler/stdpar/memory-interception.cpp -o app.exe --acpp-targets=generic --acpp-stdpar --acpp-stdpar-unconditional-offload -O3
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+        foreach ($i in 1..50) {
+          .\app.exe > app.log
+          $result = $LASTEXITCODE
+          if ($i -eq 1 -or $result -ne 0) { Get-Content app.log }
+          if ($result -ne 0) { "Run $i, exit code: 0x{0:X8}" -f $result; exit 1 }
+        }
