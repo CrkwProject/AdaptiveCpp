@@ -201,20 +201,34 @@ jobs:
         ninja -j2 pstl_tests
     - name: run C++ standard parallelism tests
       if: ${{ !cancelled() && steps.build-stdpar.outcome == 'success' }}
+      timeout-minutes: 30
       run: |
         cd $env:GITHUB_WORKSPACE/build/tests-sscp
         .\pstl_tests.exe
+    - name: build and run C++ standard parallelism application
+      if: ${{ !cancelled() && steps.build-sscp.outcome == 'success' }}
+      timeout-minutes: 10
+      run: |
+        cd $env:GITHUB_WORKSPACE/build/tests-sscp
+        # Both with the static and the DLL version of the C runtime
+        $dll_runtime = @("-D_DLL", "-D_MT", "-nostartfiles", "-nostdlib", "-Xclang", "--dependent-lib=msvcrt", "-lkernel32")
+        foreach ($flags in @(@(), $dll_runtime)) {
+          python $env:GITHUB_WORKSPACE/install/bin/acpp "$env:GITHUB_WORKSPACE/AdaptiveCpp/tests/compiler/stdpar/memory-interception.cpp" -o stdpar_app.exe --acpp-targets=generic --acpp-stdpar --acpp-stdpar-unconditional-offload -O3 @flags
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\stdpar_app.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
     - name: run compiler tests
       if: ${{ !cancelled() && steps.build-sscp.outcome == 'success' }}
       run: |
-        python -m pip install lit
+        python -m pip install lit psutil
         # Prefer the sanitizer runtime of our clang over the one from Visual Studio
         $asan = Get-ChildItem $env:GITHUB_WORKSPACE/install/lib/clang -Recurse -Filter clang_rt.asan_dynamic-x86_64.dll | Select-Object -First 1
         if (-not $asan) { throw "ASan runtime not found" }
         $env:PATH = "$($asan.DirectoryName);$env:PATH"
         where.exe clang_rt.asan_dynamic-x86_64.dll
         cd $env:GITHUB_WORKSPACE/build/tests-sscp
-        lit -v compiler/cbs compiler/sscp compiler/reflection compiler/pcuda compiler/stdpar
+        lit -v --timeout 300 compiler/cbs compiler/sscp compiler/reflection compiler/pcuda compiler/stdpar
     - name: run from paths with non-ASCII characters
       if: ${{ !cancelled() && steps.build-sscp.outcome == 'success' }}
       run: |

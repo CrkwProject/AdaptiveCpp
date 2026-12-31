@@ -36,6 +36,9 @@ int throw_after_offload(std::vector<int>& data) {
 }
 
 int main() {
+  // Show the progress if the application crashes or hangs
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
+
   // CHECK: vector: 499500
   std::vector<int> data(1000);
   std::iota(data.begin(), data.end(), 0);

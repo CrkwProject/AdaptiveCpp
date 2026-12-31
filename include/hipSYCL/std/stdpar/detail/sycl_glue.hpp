@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
+#include <mutex>
 #include <new>
 #include <string_view>
 #include <optional>
@@ -338,9 +339,81 @@ public:
   }
 
   static stdpar_tls_runtime& get() {
+#ifdef _WIN32
+    static thread_local pooled_instance rt;
+    return rt.get();
+#else
     static thread_local stdpar_tls_runtime rt;
     return rt;
+#endif
   }
+
+private:
+#ifdef _WIN32
+  // Windows destroys the thread_local objects of a terminating thread while holding
+  // a lock that other threads need in order to start, terminate or load libraries.
+  // Destroying a queue there would wait forever for its worker thread. Therefore,
+  // terminating threads only return their instance to a pool, and new threads reuse it.
+  class instance_pool {
+  public:
+    static instance_pool& get() {
+      static instance_pool pool;
+      return pool;
+    }
+
+    stdpar_tls_runtime* acquire() {
+      stdpar_tls_runtime* instance = nullptr;
+      {
+        std::lock_guard<std::mutex> lock{_mutex};
+        if(!_instances.empty()) {
+          instance = _instances.back();
+          _instances.pop_back();
+        }
+      }
+      if(!instance)
+        return new (system_malloc(sizeof(stdpar_tls_runtime))) stdpar_tls_runtime{};
+
+      // The previous thread might have terminated without synchronization
+      if(instance->get_num_outstanding_operations() > 0) {
+        instance->wait();
+        instance->_instrumented_ops_in_batch.clear();
+        instance->_instrumented_op_problem_sizes_in_batch.clear();
+        instance->_dependencies_in_batch.clear();
+        instance->_scheduling_monitor.finalize_batch();
+      }
+      return instance;
+    }
+
+    void release(stdpar_tls_runtime* instance) {
+      std::lock_guard<std::mutex> lock{_mutex};
+      _instances.push_back(instance);
+    }
+
+  private:
+    instance_pool() = default;
+
+    // Runs as part of exit(), where waiting for threads is still possible
+    ~instance_pool() {
+      for(auto* instance : _instances) {
+        instance->~stdpar_tls_runtime();
+        system_free(instance);
+      }
+    }
+
+    std::mutex _mutex;
+    std::vector<stdpar_tls_runtime*, libc_allocator<stdpar_tls_runtime*>> _instances;
+  };
+
+  class pooled_instance {
+  public:
+    pooled_instance() : _instance{instance_pool::get().acquire()} {}
+    ~pooled_instance() { instance_pool::get().release(_instance); }
+
+    stdpar_tls_runtime& get() { return *_instance; }
+  private:
+    stdpar_tls_runtime* _instance;
+  };
+#endif
 };
 
 class single_device_dispatch {
@@ -884,6 +957,13 @@ HIPSYCL_STDPAR_FREE
 void free(void* ptr) {
   hipsycl::stdpar::unified_shared_memory::free(ptr);
 }
+
+#ifdef _WIN32
+// Code that uses the DLL version of the C runtime calls free() using this pointer.
+// We have to provide it as well: Otherwise, other translation units would not use
+// our free(), and the import library that then provides it also defines free() again.
+extern "C" __declspec(selectany) void (*__imp_free)(void*) = &free;
+#endif
 
 #endif
 
