@@ -157,7 +157,7 @@ private:
     : _op_counter{op_counter} {
       int expected = 0;
       while (!_op_counter.compare_exchange_strong(
-          expected, -1, std::memory_order_release, std::memory_order_relaxed)) {
+          expected, -1, std::memory_order_acquire, std::memory_order_relaxed)) {
         expected = 0;
       }
     }
@@ -175,7 +175,7 @@ private:
     : _op_counter{op_counter} {
       int expected = std::max(0, _op_counter.load(std::memory_order_acquire));
       while (!_op_counter.compare_exchange_strong(
-          expected, expected+1, std::memory_order_release,
+          expected, expected+1, std::memory_order_acquire,
           std::memory_order_relaxed)) {
         if(expected < 0)
           expected = 0;

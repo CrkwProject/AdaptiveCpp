@@ -166,15 +166,18 @@ public:
   }
 };
 
+// If a kernel is instantiated in multiple translation units, kernel_info might
+// originate from a different HCF object than the one the kernel is launched from.
+// The image must therefore always be looked up in the latter.
 template <class ImageSelector = default_llvm_image_selector>
-std::string select_image(const rt::hcf_kernel_info* kernel_info,
+std::string select_image(rt::hcf_object_id hcf_object,
+                         const rt::hcf_kernel_info* kernel_info,
                          std::vector<std::string>* all_kernels_in_image_out,
                          const ImageSelector &sel = ImageSelector{}) {
   std::string image_name = sel(kernel_info);
 
   const rt::hcf_image_info *selected_image_info =
-      rt::hcf_cache::get().get_image_info(kernel_info->get_hcf_object_id(),
-                                          image_name);
+      rt::hcf_cache::get().get_image_info(hcf_object, image_name);
 
   if (!selected_image_info)
     return {};

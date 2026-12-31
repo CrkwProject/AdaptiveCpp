@@ -205,13 +205,35 @@ jobs:
       timeout-minutes: 30
       run: |
         cd $env:GITHUB_WORKSPACE/build/tests-sscp
-        .\pstl_tests.exe --log_level=test_suite > pstl_tests.log
-        $result = $LASTEXITCODE
-        # The end shows which test was running if the application crashed
-        Get-Content pstl_tests.log -Tail 40
-        "Exit code: 0x{0:X8}" -f $result
-        if ($result -ne 0) {
-          # Obtain the stack trace of the crash
+        # Run it repeatedly, since errors related to threads may only occur sometimes.
+        # Also cover the other ways in which kernels can be compiled and executed.
+        $configs = @(
+          @{ runs = 30 },
+          @{ runs = 2; variable = 'ACPP_ADAPTIVITY_LEVEL'; value = '0' },
+          @{ runs = 5; variable = 'ACPP_ADAPTIVITY_LEVEL'; value = '2' },
+          @{ runs = 5; variable = 'OMP_NUM_THREADS'; value = '1' }
+        )
+        $failed = 0
+        foreach ($config in $configs) {
+          if ($config.variable) { Set-Item "env:$($config.variable)" $config.value }
+          $name = "$($config.variable)=$($config.value)"
+          foreach ($i in 1..$config.runs) {
+            .\pstl_tests.exe --log_level=test_suite > pstl_tests.log 2> pstl_tests.err
+            $result = $LASTEXITCODE
+            if ($result -ne 0) {
+              $failed++
+              "$name, run ${i}: exit code 0x{0:X8}" -f $result
+              Select-String pstl_tests.log -Pattern 'error: in|fatal error' | Select-Object -First 20 | ForEach-Object { $_.Line }
+              # The end shows which test was running if the application crashed
+              Get-Content pstl_tests.log -Tail 5
+              Get-Content pstl_tests.err -Tail 20
+            }
+          }
+          "$name finished, $failed failed runs so far"
+          if ($config.variable) { Remove-Item "env:$($config.variable)" }
+        }
+        if ($failed -ne 0) {
+          # Obtain the stack trace in case of a crash
           $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
           if (Test-Path $cdb) {
             & $cdb -g -G -c ".lastevent; kn 80; ~*kn 40; q" .\pstl_tests.exe > cdb.log

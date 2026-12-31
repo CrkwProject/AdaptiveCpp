@@ -104,7 +104,7 @@ private:
     : _lock{lock} {
       int expected = 0;
       while (!_lock.compare_exchange_strong(
-          expected, 1, std::memory_order_release,
+          expected, 1, std::memory_order_acquire,
           std::memory_order_relaxed))
         expected = 0;
     }
@@ -193,16 +193,18 @@ private:
 
   template<class Iterator>
   void try_merge_blocks(Iterator it, uint64_t address, int level) {
+    auto& current_level_free_blocks = _sorted_free_blocks_in_level[level];
     auto merge_candidate = it;
     assert(address % get_block_size(level) == 0);
 
     if(address % get_block_size(level + 1) == 0) {
       ++merge_candidate;
     } else {
+      if(it == current_level_free_blocks.begin())
+        return;
       --merge_candidate;
     }
 
-    auto& current_level_free_blocks = _sorted_free_blocks_in_level[level];
     if(merge_candidate != current_level_free_blocks.end()) {
       uint64_t first_block_address = (*merge_candidate < address) ? *merge_candidate : address;
       uint64_t second_block_address = (*merge_candidate > address) ? *merge_candidate : address;

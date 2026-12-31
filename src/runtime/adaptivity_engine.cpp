@@ -404,9 +404,9 @@ std::string kernel_adaptivity_engine::select_image_and_kernels(
     *kernel_names_out = std::vector{std::string{_kernel_name}};
 
     std::vector<std::string> all_kernels_in_image;
-    return  glue::jit::select_image(_kernel_info, &all_kernels_in_image);
+    return glue::jit::select_image(_hcf, _kernel_info, &all_kernels_in_image);
   } else {
-    return glue::jit::select_image(_kernel_info, kernel_names_out);
+    return glue::jit::select_image(_hcf, _kernel_info, kernel_names_out);
   }
 }
 

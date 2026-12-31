@@ -37,7 +37,8 @@ void test_remove(Policy&& pol, Generator&& gen, std::size_t problem_size,
   BOOST_CHECK(std::distance(dest_device.begin(), ret) ==
               std::distance(dest_host.begin(), ret_reference));
 
-  BOOST_CHECK(dest_device == dest_host);
+  // The elements after the returned iterator are unspecified
+  BOOST_CHECK(std::equal(dest_device.begin(), ret, dest_host.begin(), ret_reference));
 
 }
 
